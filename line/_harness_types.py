@@ -6,7 +6,7 @@ ConversationRunner maps from these to the "internal" InputEvent and OutputEvent 
 
 from typing import Any, Dict, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 ########################################################
 #  Wire message types for the Cartesia voice-agent websocket protocol.
@@ -133,6 +133,15 @@ class EndCallOutput(BaseModel):
     reason: Optional[str] = None
     responding_to: Optional[str] = None
     interruptible: bool = True
+    sip_headers: Optional[Dict[str, str]] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_sip_headers(self, handler: Any) -> Dict[str, Any]:
+        # Harness versions that predate sip_headers reject unknown keys.
+        data = handler(self)
+        if data.get("sip_headers") is None:
+            data.pop("sip_headers", None)
+        return data
 
 
 class LogEventOutput(BaseModel):

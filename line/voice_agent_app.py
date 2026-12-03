@@ -699,6 +699,7 @@ class ConversationRunner:
                 reason=event.reason,
                 responding_to=event.responding_to,
                 interruptible=event.interruptible,
+                sip_headers=event.sip_headers,
             )
         if isinstance(event, AgentTransferCall):
             destination = TransferDestination(
