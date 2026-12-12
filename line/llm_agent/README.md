@@ -462,6 +462,20 @@ async def search_database(ctx, query: Annotated[str, "Search query"]) -> str:
 
 Background tools continue running even if the user interrupts. The result will be included in the next generation once complete.
 
+Background tools can also yield `AgentSendText` to speak before a tool result:
+
+```python
+from line import AgentSendText
+
+@loopback_tool(is_background=True)
+async def search_database(ctx, query: Annotated[str, "Search query"]):
+    yield AgentSendText(text="Let me check.")
+    results = await slow_database_search(query)
+    yield format_results(results)
+```
+
+Output events pass through directly; only raw results trigger another LLM completion. Consecutive ready results share a completion. Background text is dropped after the first result from any tool in the turn, or once the caller speaks again. The original `max_tool_iterations` limit still applies; results left in the queue reach the model in a later turn.
+
 ## Events
 
 **Input Events** (agent receives):
