@@ -122,6 +122,43 @@ def test_plan_chat_divergence_rolls_back_to_checkpoint():
     assert len(request["input"]) == 3
 
 
+def test_plan_chat_does_not_resume_inside_a_parallel_tool_response():
+    config = _normalize_config(LlmConfig())
+    options = {"model_id": parse_model_id("openai/gpt-5.2"), "tools": None, "config": config}
+    context = _context_identity(None, None, temperature=config.temperature, max_tokens=config.max_tokens)
+    warmup = [(context, "warmup")]
+    user = Message(role="user", content="Run both")
+    _, commit = _plan_chat(history=warmup, messages=[user], **options)
+    calls = [ToolCall(id=name, name=name, arguments="{}") for name in ("A", "B")]
+    history = commit(
+        warmup,
+        {
+            "id": "R",
+            "output": [
+                {"type": "function_call", "name": call.name, "arguments": call.arguments, "call_id": call.id}
+                for call in calls
+            ],
+        },
+    )
+    messages = [user]
+    for call in calls:
+        messages.extend(
+            [
+                Message(role="assistant", tool_calls=[call]),
+                Message(role="tool", tool_call_id=call.id, name=call.name, content="done"),
+            ]
+        )
+    request, _ = _plan_chat(history=history, messages=messages, **options)
+    assert request["previous_response_id"] == "warmup"
+    assert [(item["type"], item.get("call_id")) for item in request["input"]] == [
+        ("message", None),
+        ("function_call", "A"),
+        ("function_call_output", "A"),
+        ("function_call", "B"),
+        ("function_call_output", "B"),
+    ]
+
+
 def test_plan_chat_update_builds_correct_history():
     """Update function builds history from a completed response."""
     config = _normalize_config(LlmConfig())

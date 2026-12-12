@@ -70,6 +70,11 @@ _OUTPUT_EVENT_TYPES: Tuple[type, ...] = get_args(OutputEvent)
 
 _BackgroundEvent = Union[OutputEvent, Tuple[AgentToolCalled, AgentToolReturned]]
 
+_PENDING_TOOL_RESULT = {
+    "status": "in_progress",
+    "message": "Executing the task in the background. Result will be reported later.",
+}
+
 # Type alias for tools that can be passed to LlmAgent.
 # Plain callables are automatically wrapped via the @tool decorator.
 ToolSpec = Union[FunctionTool, WebSearchTool, ClassTool, Callable]
@@ -727,6 +732,9 @@ class LlmAgent:
     ) -> None:
         """Execute a backgroundable tool via the background queue.
 
+        The call is recorded in history right away with an in_progress result, so later
+        completions know it is running. That record triggers no completion and is not yielded.
+
         OutputEvents pass through to the caller without triggering a completion.
         Each raw value yielded by the tool produces a pair of:
         - AgentToolCalled with tool_call_id = "{tc_id}-{n}"
@@ -743,6 +751,12 @@ class LlmAgent:
         the tool, not whatever event happens to be processing when results are drained.
         """
 
+        pending_called, pending_returned = _construct_tool_events(
+            tc_id, tc_name, tool_args, dict(_PENDING_TOOL_RESULT)
+        )
+        self.history._append_local(pending_called)
+        self.history._append_local(pending_returned)
+
         async def generate_events() -> AsyncIterable[_BackgroundEvent]:
             n = 0
             try:
@@ -756,6 +770,9 @@ class LlmAgent:
                     returned.responding_to = triggering_event_id
                     yield (called, returned)
                     n += 1
+                if n == 0:
+                    # A tool that only speaks has no result to report, so close its in_progress record.
+                    pending_returned.result = "success"
             except Exception as e:
                 logger.error(f"Error in Tool Call {tc_name}: {e}\n{traceback.format_exc(limit=-10)}")
                 called, returned = _construct_tool_events(f"{tc_id}-{n}", tc_name, tool_args, f"error: {e}")

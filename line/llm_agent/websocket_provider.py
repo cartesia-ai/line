@@ -73,7 +73,7 @@ class _WebSocketProvider:
     On each ``chat()`` call we compare the desired identities with
     ``_history``.  If the common prefix is shorter than the history (i.e. a
     previous message was modified or removed) we scan backwards for the
-    latest entry with a ``response_id`` and continue from there, preserving
+    latest entry that ends a whole response and continue from there, preserving
     server-side context up to that point instead of resending the entire
     conversation from scratch.
     """
