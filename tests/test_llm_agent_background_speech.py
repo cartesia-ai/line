@@ -57,6 +57,9 @@ async def test_background_holding_phrase_precedes_result(
             assert output.responding_to == event.event_id
             assert llm._call_count == 1
             assert not release.is_set()
+            results = [e.result for e in agent.history if isinstance(e, AgentToolReturned)]
+            assert len(results) == 1
+            assert results[0]["status"] == "in_progress"
             release.set()
 
     assert release.is_set()
@@ -81,6 +84,7 @@ async def test_background_speech_only_does_not_use_completion_iterations() -> No
     outputs = await collect_outputs(agent, TurnEnv(AgentEnv()), user.model_copy(update={"history": [user]}))
     assert [o.text for o in outputs if isinstance(o, AgentSendText)] == [f"Chunk {i}." for i in range(12)]
     assert not any(isinstance(o, AgentToolReturned) for o in outputs)
+    assert [e.result for e in agent.history if isinstance(e, AgentToolReturned)] == ["success"]
     assert llm._call_count == 1
 
 
