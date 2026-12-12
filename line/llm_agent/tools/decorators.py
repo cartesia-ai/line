@@ -82,9 +82,13 @@ def loopback_tool(
 
     If is_background=True:
     1) the tool runs asynchronously without blocking the LLM/other tool calls,
-        triggering a new completion on each yielded value
-    2) the tool is not cancelled on interruption, any yielded values are
+        feeding yielded raw values back to the LLM
+    2) the tool is not cancelled on interruption, and raw values it yields later are
         incorporated into the conversation history for future completions.
+    OutputEvents pass through without triggering a completion. Yield AgentSendText
+    before any tool result: background speech is dropped after the first result from
+    any tool in the turn, or once the caller starts another turn. Each drop is logged
+    with its reason, without the text contents.
 
     Example:
     @loopback_tool(is_background=True)
