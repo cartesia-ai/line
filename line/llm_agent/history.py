@@ -10,6 +10,7 @@ from line.events import (
     AgentDtmfSent,
     AgentEndCall,
     AgentHandedOff,
+    AgentSendCustom,
     AgentSendDtmf,
     AgentSendText,
     AgentTextSent,
@@ -502,7 +503,7 @@ def _to_history_event(event: object) -> Optional[HistoryEvent]:
     ):
         return event
     # Non-history OutputEvents are filtered out
-    elif isinstance(event, (AgentTransferCall, LogMetric, LogMessage, AgentUpdateCall)):
+    elif isinstance(event, (AgentTransferCall, LogMetric, LogMessage, AgentUpdateCall, AgentSendCustom)):
         return None
     else:
         raise ValueError(f"Unknown event type in history: {type(event).__name__}")

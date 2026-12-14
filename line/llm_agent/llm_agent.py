@@ -67,6 +67,9 @@ T = TypeVar("T")
 # Concrete OutputEvent types for isinstance checks (OutputEvent itself is a Union).
 _OUTPUT_EVENT_TYPES: Tuple[type, ...] = get_args(OutputEvent)
 
+
+_BackgroundEvent = Union[OutputEvent, Tuple[AgentToolCalled, AgentToolReturned]]
+
 # Type alias for tools that can be passed to LlmAgent.
 # Plain callables are automatically wrapped via the @tool decorator.
 ToolSpec = Union[FunctionTool, WebSearchTool, ClassTool, Callable]
@@ -137,9 +140,7 @@ class LlmAgent:
         self.history = History()
         self._handoff_target: Optional[AgentCallable] = None  # Normalized process function
         # Queue for events from backgrounded tools that need to trigger loopback
-        self._background_event_queue: BackgroundQueue[Tuple[AgentToolCalled, AgentToolReturned]] = (
-            BackgroundQueue()
-        )
+        self._background_event_queue: BackgroundQueue[_BackgroundEvent] = BackgroundQueue()
         # Cache for thought signatures (Gemini 3+ models)
         # Maps tool_call_id -> thought_signature
         self._tool_signatures: Dict[str, str] = {}
@@ -147,9 +148,7 @@ class LlmAgent:
         tool_names = [t.name for t in effective_tools] + (["web_search"] if web_search_options else [])
         logger.info(f"LlmAgent initialized with model={self._model_id}, tools={tool_names}")
 
-    def _get_background_event_queue(
-        self,
-    ) -> "BackgroundQueue[Tuple[AgentToolCalled, AgentToolReturned]]":
+    def _get_background_event_queue(self) -> "BackgroundQueue[_BackgroundEvent]":
         return self._background_event_queue
 
     def set_tools(self, tools: List[ToolSpec]) -> None:
@@ -301,8 +300,11 @@ class LlmAgent:
         tools, web_search_options = _normalize_tools(tool_specs, model_id=self._model_id)
         tool_map: Dict[str, FunctionTool] = {t.name: t for t in tools}
 
-        is_first_iteration = True
-        should_loopback = False
+        should_generate = True
+        # Tool results trigger generation; dropping later background text keeps message ordering simple.
+        tool_result_seen = False
+        # Ids this turn's tools are dispatched under. None is speech from a turn with no event id.
+        turn_event_ids = {event.event_id or None}
 
         # Timing metrics - measured from start of _generate_response, emitted once
         response_start_time = time.perf_counter()
@@ -311,27 +313,47 @@ class LlmAgent:
 
         for _iteration in range(self._max_tool_iterations):
             # ==== LOOPBACK MANAGMENT ==== #
-            # First, yield any pending events from backgrounded tools
-            # These events were produced since the last iteration (or from previous process() invocations)
-            if is_first_iteration or should_loopback:
-                # Drain any immediately available events (non-blocking)
-                while (pair := self._get_background_event_queue().get_nowait()) is not None:
-                    called_evt, returned_evt = self._anchor_background_pair(pair)
-                    yield called_evt
-                    yield returned_evt
-            else:
-                # Otherwise wait for either: all sources complete OR new event arrives
-                result = await self._get_background_event_queue().get()
-                if result is None:
-                    # All background sources completed with no more events
-                    # this generation process is completed - exit loop
+            queue = self._get_background_event_queue()
+            while True:
+                if should_generate:
+                    # A reply is due: drain ready items without waiting.
+                    item = queue.get_nowait()
+                else:
+                    # Otherwise wait for work. Speech passes through; a result makes a reply due.
+                    item = await queue.get()
+                if item is None:
                     break
-                called_evt, returned_evt = self._anchor_background_pair(result)
+                if isinstance(item, AgentSendText):
+                    # Holding speech is valid only before any tool result in its originating turn.
+                    reason = None
+                    if item.responding_to not in turn_event_ids:
+                        reason = "caller_turn_changed"
+                    elif tool_result_seen:
+                        reason = "tool_result_already_received"
+                    if reason:
+                        logger.info(
+                            "Dropping background AgentSendText: {} (responding_to={}, current_turn={})",
+                            reason,
+                            item.responding_to,
+                            event.event_id,
+                        )
+                        continue
+                if isinstance(item, _OUTPUT_EVENT_TYPES):
+                    self.history._append_local(item)
+                    tool_result_seen = tool_result_seen or isinstance(item, AgentToolReturned)
+                    yield item
+                    continue
+
+                called_evt, returned_evt = self._anchor_background_pair(item)
+                tool_result_seen = True
                 yield called_evt
                 yield returned_evt
+                should_generate = True
 
-            is_first_iteration = False
-            should_loopback = False
+            if not should_generate:
+                break
+
+            should_generate = False
             # ==== END LOOPBACK MANAGMENT ==== #
 
             # ==== GENERATION CALL ==== #
@@ -391,6 +413,7 @@ class LlmAgent:
 
             # Track before tool calls are processed so backgrounded tools can reference the triggering event
             triggering_event_id = event.event_id
+            turn_event_ids.add(triggering_event_id or None)
 
             for tc in tool_calls_dict.values():
                 if not tc.is_complete:
@@ -409,7 +432,7 @@ class LlmAgent:
                 # inside _execute_backgroundable_tool, not here
                 if tool.tool_type == ToolType.GENERAL and tool.is_background:
                     # Backgroundable tool: run in a shielded task that survives cancellation
-                    # Each yielded value triggers a loopback with AgentToolCalled/AgentToolReturned pair
+                    # Raw values feed the next completion as call/result pairs.
                     self._execute_backgroundable_tool(
                         normalized_func, ctx, tool_args, tc.id, tc.name, triggering_event_id
                     )
@@ -430,7 +453,7 @@ class LlmAgent:
                                     yield value
                                 else:
                                     yielded_raw = True
-                                    should_loopback = True
+                                    should_generate = True
                                     call_id = f"{tc.id}-{n}"
                                     tool_called_output, tool_returned_output = _construct_tool_events(
                                         call_id, tc.name, tool_args, value
@@ -453,7 +476,7 @@ class LlmAgent:
                             yield tool_called_output
                             yield tool_returned_output
                             yielded_raw = True
-                            should_loopback = True
+                            should_generate = True
 
                         # If the tool yielded only OutputEvents (or nothing at all), close out the
                         # LLM-issued tool_call_id with a success pair so the LLM has a tool result anchor.
@@ -556,9 +579,12 @@ class LlmAgent:
                                 )
                             )
 
+                # Foreground tools always record a result before queue consumption resumes.
+                tool_result_seen = True
+
             # ==== END TOOL CALLS ==== #
 
-            if not (should_loopback or self._get_background_event_queue().is_active):
+            if not (should_generate or self._get_background_event_queue().is_active):
                 break
 
     async def _build_messages(
@@ -701,7 +727,8 @@ class LlmAgent:
     ) -> None:
         """Execute a backgroundable tool via the background queue.
 
-        Each value yielded by the tool produces a pair of:
+        OutputEvents pass through to the caller without triggering a completion.
+        Each raw value yielded by the tool produces a pair of:
         - AgentToolCalled with tool_call_id = "{tc_id}-{n}"
         - AgentToolReturned with the same tool_call_id
 
@@ -716,10 +743,13 @@ class LlmAgent:
         the tool, not whatever event happens to be processing when results are drained.
         """
 
-        async def generate_events() -> AsyncIterable[Tuple[AgentToolCalled, AgentToolReturned]]:
+        async def generate_events() -> AsyncIterable[_BackgroundEvent]:
             n = 0
             try:
                 async for value in normalized_func(ctx, **tool_args):
+                    if isinstance(value, _OUTPUT_EVENT_TYPES):
+                        yield _set_responding_to(value, triggering_event_id)
+                        continue
                     call_id = f"{tc_id}-{n}"
                     called, returned = _construct_tool_events(call_id, tc_name, tool_args, value)
                     called.responding_to = triggering_event_id
