@@ -462,6 +462,14 @@ async def search_database(ctx, query: Annotated[str, "Search query"]) -> str:
 
 Background tools continue running even if the user interrupts. The result will be included in the next generation once complete.
 
+When a background tool starts, the agent records its call in history with this result under the model's `tool_call_id`, so later completions see that it is already running:
+
+```json
+{"status": "in_progress", "message": "Executing the task in the background. Result will be reported later."}
+```
+
+This record never reaches the harness, triggers no completion, and does not count toward the speech cutoff below. Each raw value, including a function's `None` return, later adds its own call/result pair and triggers a completion. An async generator that yields only `AgentSendText`, or nothing, has the `in_progress` result changed to `"success"` when it finishes.
+
 Background tools can also yield `AgentSendText` to speak before a tool result:
 
 ```python

@@ -299,6 +299,8 @@ def _build_full_history(
     2) Unmatchable input events are output directly.
     3) Matchable input events are matched against the queue, with non-matchable locals (tool calls, custom
     entries) drained alongside their matched matchable.
+    4) Tool events that no AgentTextSent has placed go before the next UserTextSent, where they happened,
+    rather than at the end of the history (see example 3).
 
     Examples:
 
@@ -328,6 +330,18 @@ def _build_full_history(
         remaining queue from the previous trigger (nothing left) and load the new queue. The tool events
         from the first turn are properly interleaved before the matched AgentTextSent.
 
+    3) The caller speaks again before the agent says anything:
+
+        input_history:  [UserTextSent("Anything Friday?", id=A), UserTextSent("Make it Saturday.", id=C)]
+        local_history:  [(A, AgentToolCalled(lookup)), (A, AgentToolReturned(in_progress))]
+
+        result: [UserTextSent("Anything Friday?"), AgentToolCalled(lookup), AgentToolReturned(in_progress),
+                 UserTextSent("Make it Saturday.")]
+
+        No AgentTextSent follows the tool events, so nothing places them. Without rule 4 they would be
+        flushed at the end, after "Make it Saturday.", and the model would read the Friday lookup as the
+        reply to it.
+
     """
     # Split local history into prior and current based on event_id
     prior_local = [(eid, e) for eid, e in local_history if eid != current_event_id]
@@ -343,15 +357,21 @@ def _build_full_history(
 
     result: List[Union[InputEvent, _LocalEvent]] = list(init_events)
     queue: List[_LocalEvent] = []
+    # Index of the first UserTextSent after the queued tool events, until speech places them (rule 4).
+    unmatched_position: Optional[int] = None
 
     for input_evt in input_history:
         # If this input event generated any output events
         # flush old output events (they are semantically "prior" to this input event)
         # and load new queue of output events triggered by this input event
         if input_evt.event_id in local_by_event_id:
-            result.extend(_flush_queue(queue))
+            position = len(result) if unmatched_position is None else unmatched_position
+            result[position:position] = _flush_queue(queue)
+            unmatched_position = None
             local_slice = local_by_event_id[input_evt.event_id]
             queue = _concat_contiguous_agent_send_text(local_slice)
+        elif isinstance(input_evt, UserTextSent) and unmatched_position is None:
+            unmatched_position = len(result)
 
         if not _is_input_matchable(input_evt):
             # Non-matchable input (UserTextSent, etc.) — emit directly
@@ -360,9 +380,12 @@ def _build_full_history(
             # Matchable input — match against queue
             emitted, queue = _match_matchable(input_evt, queue)
             result.extend(emitted)
+            # Matched speech places the queued events, so rule 4 no longer applies to them.
+            unmatched_position = None
 
     # Flush any remaining locals from the last trigger
-    result.extend(_flush_queue(queue))
+    position = len(result) if unmatched_position is None else unmatched_position
+    result[position:position] = _flush_queue(queue)
 
     # Append current-turn events (not yet observed, use local version).
     # Concatenate contiguous streamed AgentSendText chunks first, mirroring how
