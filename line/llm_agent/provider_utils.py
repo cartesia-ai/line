@@ -237,11 +237,12 @@ def _plan_responses_chat(
     else:
         prefix_len = 0
 
-    # Scan backwards for the latest response_id checkpoint.
+    # Resume only after a whole response; a matching prefix can end between parallel calls.
     continuation_idx = 0
     continuation_resp_id: Optional[str] = None
     for i in range(min(prefix_len, len(history)) - 1, -1, -1):
-        if history[i][1] is not None:
+        response_id = history[i][1]
+        if response_id is not None and (i + 1 == len(history) or history[i + 1][1] != response_id):
             continuation_idx = i + 1
             continuation_resp_id = history[i][1]
             break
