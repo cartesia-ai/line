@@ -1177,6 +1177,12 @@ class TestEndCallAndTransferCallMapping:
         assert isinstance(result, EndCallOutput)
         assert result.reason == "agent_ended"
 
+    def test_end_call_sip_headers_forwarded(self):
+        """AgentEndCall(sip_headers=...) forwards the headers; unset is omitted on the wire."""
+        result = self._map(AgentEndCall(sip_headers={"X-Queue": "billing"}))
+        assert result.model_dump()["sip_headers"] == {"X-Queue": "billing"}
+        assert "sip_headers" not in self._map(AgentEndCall()).model_dump()
+
     def test_transfer_call_interruptible_false(self):
         """AgentTransferCall(interruptible=False) maps to TransferOutput(interruptible=False)."""
         result = self._map(

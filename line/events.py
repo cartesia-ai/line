@@ -53,6 +53,9 @@ class AgentEndCall(BaseModel):
     reason: str = "agent_ended"
     responding_to: Optional[str] = None
     interruptible: bool = True
+    # Custom X- headers to send on the SIP BYE. Applies only to calls on a SIP trunk,
+    # and only header names enabled on that trunk are sent.
+    sip_headers: Optional[Dict[str, str]] = None
 
 
 class AgentTransferCall(BaseModel):
