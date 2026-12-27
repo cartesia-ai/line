@@ -309,6 +309,80 @@ async def test_interruptible_survives_partial_split(anyio_backend):
 
 
 # =============================================================================
+# Response Correlation
+# =============================================================================
+
+
+@pytest.mark.parametrize("first, second", [("a", "b"), ("a", None), (None, "b")])
+async def test_response_boundary_flushes_pending_text(
+    anyio_backend: str, first: Optional[str], second: Optional[str]
+) -> None:
+    """Keep each response's text and interruptibility separate, including untagged text."""
+    agent = MockAgent(
+        [
+            AgentSendText(text="Fri", interruptible=False, responding_to=first),
+            AgentSendText(text="day.", responding_to=first),
+            AgentSendText(text="Next day.", responding_to=second),
+        ]
+    )
+    assert await _collect(word_buffer(agent)) == [
+        AgentSendText(text="Friday.", interruptible=False, responding_to=first),
+        AgentSendText(text="Next ", responding_to=second),
+        AgentSendText(text="day.", responding_to=second),
+    ]
+
+
+async def test_new_reply_keeps_leading_interruptibility(anyio_backend: str) -> None:
+    """A pending word must not consume another response's empty prefix."""
+    agent = MockAgent(
+        [
+            AgentSendText(text="First", responding_to="a"),
+            AgentSendText(text="", responding_to="b", interruptible=False),
+            AgentSendText(text="", responding_to="b"),
+            AgentSendText(text="Next", responding_to="b"),
+        ]
+    )
+    assert await _collect(word_buffer(agent)) == [
+        AgentSendText(text="First", responding_to="a"),
+        AgentSendText(text="Next", responding_to="b", interruptible=False),
+    ]
+
+
+@pytest.mark.parametrize("first_text", ["First", "First "])
+async def test_empty_chunks_keep_flags_until_matching_text(anyio_backend: str, first_text: str) -> None:
+    """Unrelated chunks cannot consume a pending non-interruptible prefix."""
+    agent = MockAgent(
+        [
+            AgentSendText(text=first_text, responding_to="a"),
+            AgentSendText(text="", responding_to="b", interruptible=False),
+            AgentSendText(text="", responding_to="a"),
+            AgentSendText(text="", interruptible=False),
+            AgentSendText(text="Next ", responding_to="b"),
+            AgentSendText(text="again", responding_to="b"),
+            AgentSendText(text="Last"),
+        ]
+    )
+    assert await _collect(word_buffer(agent)) == [
+        AgentSendText(text=first_text, responding_to="a"),
+        AgentSendText(text="Next ", responding_to="b", interruptible=False),
+        AgentSendText(text="again", responding_to="b"),
+        AgentSendText(text="Last", interruptible=False),
+    ]
+
+
+async def test_empty_event_does_not_split_tagged_text(anyio_backend: str) -> None:
+    """An empty event with another ID leaves a buffered word intact through a CJK flush."""
+    agent = MockAgent(
+        [
+            AgentSendText(text="Hel", responding_to="a"),
+            AgentSendText(text="", interruptible=False),
+            AgentSendText(text="lo世界", responding_to="a"),
+        ]
+    )
+    assert await _collect(word_buffer(agent)) == [AgentSendText(text="Hello世界", responding_to="a")]
+
+
+# =============================================================================
 # CJK Auto-Detection (strategy="auto")
 # =============================================================================
 

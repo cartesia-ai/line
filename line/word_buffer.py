@@ -28,7 +28,8 @@ def word_buffer(
 ) -> Union[WordBufferingWrapper, AsyncIterable[OutputEvent]]:
     """Buffer text and emit complete words for pronunciation dictionary support.
 
-    Accepts either an Agent or an AsyncIterable of OutputEvents.
+    Accepts either an Agent or an AsyncIterable of OutputEvents. Text with
+    different responding_to IDs is buffered separately.
 
     Args:
         source: An Agent to wrap, or an AsyncIterable[OutputEvent] to buffer.
@@ -51,8 +52,8 @@ def word_buffer(
 class WordBufferingWrapper:
     """Buffers AgentSendText and emits complete words.
 
-    Ensures words are never split across chunks, allowing pronunciation
-    overrides to work correctly.
+    Keeps words together within a response so pronunciation overrides
+    can match them. Text from different responses is emitted separately.
     """
 
     def __init__(self, agent: Agent, strategy: str = "auto") -> None:
@@ -73,19 +74,43 @@ async def _buffer_events(events: AsyncIterable[OutputEvent], strategy: str) -> A
     """Core buffering logic operating on an async iterable of events."""
     text_buffer = ""
     last_interruptible = True
+    responding_to: str | None = None
+    pending_non_interruptible: set[str | None] = set()
+
+    def buffered_text(text: str) -> AgentSendText:
+        return AgentSendText(text=text, interruptible=last_interruptible, responding_to=responding_to)
 
     async for output in events:
         if not isinstance(output, AgentSendText):
             yield output
             continue
 
+        # An empty chunk can affect its own buffered word or prefix the
+        # next word for its ID. It must never split another reply's word.
+        if not output.text:
+            if text_buffer and output.responding_to == responding_to:
+                last_interruptible = last_interruptible and output.interruptible
+            elif not output.interruptible:
+                pending_non_interruptible.add(output.responding_to)
+            continue
+
+        # A single emission can only be attributed to one input event.
+        if output.responding_to != responding_to:
+            if text_buffer:
+                yield buffered_text(text_buffer)
+                text_buffer = ""
+            last_interruptible = True
+            responding_to = output.responding_to
+
+        interruptible = output.interruptible and responding_to not in pending_non_interruptible
+        pending_non_interruptible.discard(responding_to)
         text_buffer += output.text
-        last_interruptible = last_interruptible and output.interruptible
+        last_interruptible = last_interruptible and interruptible
 
         # Auto strategy: if new text contains CJK/spaceless script, flush immediately
         if strategy == "auto" and _contains_spaceless_script(output.text):
             if text_buffer:
-                yield AgentSendText(text=text_buffer, interruptible=last_interruptible)
+                yield buffered_text(text_buffer)
                 text_buffer = ""
                 last_interruptible = True
             continue
@@ -96,13 +121,13 @@ async def _buffer_events(events: AsyncIterable[OutputEvent], strategy: str) -> A
             to_emit = text_buffer[: last_ws + 1]
             text_buffer = text_buffer[last_ws + 1 :]
             if to_emit:
-                yield AgentSendText(text=to_emit, interruptible=last_interruptible)
+                yield buffered_text(to_emit)
                 if not text_buffer:
                     last_interruptible = True
 
     # Flush remaining buffer
     if text_buffer:
-        yield AgentSendText(text=text_buffer, interruptible=last_interruptible)
+        yield buffered_text(text_buffer)
 
 
 # ---------------------------------------------------------------------------
