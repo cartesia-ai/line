@@ -348,6 +348,28 @@ async def test_new_reply_keeps_leading_interruptibility(anyio_backend: str) -> N
     ]
 
 
+@pytest.mark.parametrize("first_text", ["First", "First "])
+async def test_empty_chunks_keep_flags_until_matching_text(anyio_backend: str, first_text: str) -> None:
+    """Unrelated chunks cannot consume a pending non-interruptible prefix."""
+    agent = MockAgent(
+        [
+            AgentSendText(text=first_text, responding_to="a"),
+            AgentSendText(text="", responding_to="b", interruptible=False),
+            AgentSendText(text="", responding_to="a"),
+            AgentSendText(text="", interruptible=False),
+            AgentSendText(text="Next ", responding_to="b"),
+            AgentSendText(text="again", responding_to="b"),
+            AgentSendText(text="Last"),
+        ]
+    )
+    assert await _collect(word_buffer(agent)) == [
+        AgentSendText(text=first_text, responding_to="a"),
+        AgentSendText(text="Next ", responding_to="b", interruptible=False),
+        AgentSendText(text="again", responding_to="b"),
+        AgentSendText(text="Last", interruptible=False),
+    ]
+
+
 async def test_empty_event_does_not_split_tagged_text(anyio_backend: str) -> None:
     """An empty event with another ID leaves a buffered word intact through a CJK flush."""
     agent = MockAgent(

@@ -75,7 +75,7 @@ async def _buffer_events(events: AsyncIterable[OutputEvent], strategy: str) -> A
     text_buffer = ""
     last_interruptible = True
     responding_to: str | None = None
-    leading_empty: tuple[str | None, bool] | None = None
+    pending_non_interruptible: set[str | None] = set()
 
     def buffered_text(text: str) -> AgentSendText:
         return AgentSendText(text=text, interruptible=last_interruptible, responding_to=responding_to)
@@ -85,24 +85,25 @@ async def _buffer_events(events: AsyncIterable[OutputEvent], strategy: str) -> A
             yield output
             continue
 
-        # Empty chunks of a different reply must not split a word. Carry
-        # their interruptibility only into the next chunk with that same ID.
-        interruptible = output.interruptible
-        if leading_empty is not None and leading_empty[0] == output.responding_to:
-            interruptible = interruptible and leading_empty[1]
-        leading_empty = None
+        # An empty chunk can affect its own buffered word or prefix the
+        # next word for its ID. It must never split another reply's word.
+        if not output.text:
+            if text_buffer and output.responding_to == responding_to:
+                last_interruptible = last_interruptible and output.interruptible
+            elif not output.interruptible:
+                pending_non_interruptible.add(output.responding_to)
+            continue
 
         # A single emission can only be attributed to one input event.
         if output.responding_to != responding_to:
-            if text_buffer and not output.text:
-                leading_empty = (output.responding_to, interruptible)
-                continue
             if text_buffer:
                 yield buffered_text(text_buffer)
                 text_buffer = ""
             last_interruptible = True
             responding_to = output.responding_to
 
+        interruptible = output.interruptible and responding_to not in pending_non_interruptible
+        pending_non_interruptible.discard(responding_to)
         text_buffer += output.text
         last_interruptible = last_interruptible and interruptible
 
